@@ -19,7 +19,7 @@ function notify(text) {
 const stamp = (at) => new Date(at * 1000).toLocaleString('zh-CN', {month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false});
 const source = (m) => m.kind === 'p2p' ? `${m.name} · 私聊` : `${m.label || '群聊'}${m.topic ? ' · 话题' : ''} · ${m.name}`;
 const badge = (s) => el('span', names[s], 'status ' + s);
-const stages={route:'路由来信',lookup:'查资料',instruction:'处理你的指示',match:'匹配本人回复',check:'发送前复查'};
+const stages={route:'路由来信',lookup:'查资料',search:'选择资料和检索词',instruction:'处理你的指示',match:'匹配本人回复',check:'发送前复查'};
 const outcomes={reply:'回复',ask:'问你',lookup:'查资料',ignore:'结束',wait:'暂缓'};
 const seeMatter=n=>{const a=el('a','#'+n);a.href='#structure/'+n;return a;};
 let structureVersion='';
@@ -44,6 +44,7 @@ function callView(call,open,expanded) {
     node.append(el('p',g.reason || '', 'sub'));
     if(g.matter && !g.assigned.includes(g.matter)) node.append(el('p',`模型建议事项 #${g.matter}，最终归属按收件记录显示。`,'sub'));
   }
+  if(call.stage==='search' && Array.isArray(result.terms))node.append(el('p','检索词：'+result.terms.join('、'),'sub'));
   if(result.matches)node.append(el('p',result.matches.length?'本人回复匹配到 '+result.matches.map(m=>'#'+m.matter).join('、'):'没有匹配到已处理事项。'));
   if(result.action)node.append(el('p',[outcomes[result.action] || result.action,result.reason].filter(Boolean).join(' · ')));
   if(call.stage==='check' && call.status==='completed')node.append(el('p',result.owner_reply?'找到本人回复。':result.uncertain?'归属待确认。':'未找到对应的本人回复。'));

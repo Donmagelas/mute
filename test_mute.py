@@ -1,10 +1,12 @@
 import json
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 
 from engine import Engine
-from routing import CHECK, DECIDE, LOOKUP, MATCH_REPLIES
+from evidence import SEARCH, gather, source_catalog
+from routing import CHECK, DECIDE, LOOKUP, MATCH_REPLIES, lookup
 from store import Store
 
 
@@ -378,6 +380,88 @@ class Flow(unittest.TestCase):
         old = self.store.structure()[0]["matters"][0]
         self.assertFalse(old["calls"])
         self.assertTrue(old["messages"])
+
+
+class EvidenceLookup(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.manifest = self.root / "sources.json"
+        self.repo = self.root / "repo"
+        self.repo.mkdir()
+
+        def git(*args):
+            return subprocess.check_output(
+                ["git", "-C", str(self.repo), *args], stderr=subprocess.DEVNULL, text=True
+            ).strip()
+
+        git("init", "-q")
+        (self.repo / "clock.py").write_text("reply_delay = 60\n")
+        (self.repo / "private.py").write_text("reply_delay = private_marker\n")
+        (self.repo / "alias.py").symlink_to("private.py")
+        git("add", ".")
+        git("-c", "user.name=Test", "-c", "user.email=test@example.org", "commit", "-qm", "fixture")
+        self.rev = git("rev-parse", "HEAD")
+        (self.repo / "clock.py").write_text("reply_delay = unpublished_marker\n")
+        (self.root / "history.md").write_text("2026 年 12 月，团队选择按事项保存上下文。\n")
+        (self.root / "internal.md").write_text("仅限 A 的内部历史。\n")
+        self.config = {
+            "*": [
+                {
+                    "type": "repo",
+                    "name": "公开代码",
+                    "path": "repo",
+                    "revision": self.rev,
+                    "paths": ["clock.py", "alias.py"],
+                },
+                {"type": "history", "name": "可分享记录", "path": "history.md"},
+            ],
+            "chat_a": [{"type": "history", "name": "A 的工作记录", "path": "internal.md"}],
+        }
+        self.manifest.write_text(json.dumps(self.config))
+        self.calls = []
+
+    def plan(self, contract, data):
+        self.calls.append((contract, data))
+        self.assertEqual(contract, SEARCH)
+        return {
+            "sources": ["公开代码", "可分享记录", "A 的工作记录", "/etc/passwd"],
+            "terms": ["reply_delay", "事项", "内部"],
+        }
+
+    def test_only_authorized_snapshot_and_history_are_searchable(self):
+        result = gather(self.plan, self.manifest, "chat_b", "查记录和代码", {})
+        seen = "\n".join(r["text"] for r in result)
+        self.assertIn("reply_delay = 60", seen)
+        self.assertIn("按事项", seen)
+        self.assertNotIn("marker", seen)
+        self.assertNotIn("内部历史", seen)
+        self.assertIn(self.rev[:12], result[0]["name"])
+        self.assertIn("clock.py L1", result[0]["name"])
+        self.assertNotIn("A 的工作记录", [r["name"] for r in self.calls[0][1]["catalog"]])
+        self.assertIn("A 的工作记录", [r["name"] for r in source_catalog(self.manifest, "chat_a")])
+
+    def test_no_matching_source_or_broken_revision_asks_without_making_up_an_answer(self):
+        def irrelevant(*_):
+            return {"sources": ["/etc/passwd"], "terms": ["unrelated"]}
+
+        self.assertEqual(lookup(irrelevant, self.manifest, "chat_b", {}, "查事实")["action"], "ask")
+        self.config["*"][0]["revision"] = "HEAD"
+        self.manifest.write_text(json.dumps(self.config))
+        self.assertEqual(lookup(self.plan, self.manifest, "chat_b", {}, "查事实")["action"], "ask")
+
+    def test_invalid_quote_fails_even_when_retrieval_finds_correct_source(self):
+        def ask(contract, data):
+            if contract == SEARCH:
+                return self.plan(contract, data)
+            return {
+                "action": "reply",
+                "draft": "未发布的值",
+                "refs": [{"name": data["sources"][0]["name"], "quote": "unpublished_marker"}],
+            }
+
+        self.assertEqual(lookup(ask, self.manifest, "chat_a", {}, "查计时")["action"], "ask")
 
 
 if __name__ == "__main__":

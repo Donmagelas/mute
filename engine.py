@@ -2,6 +2,7 @@ import time
 import uuid
 from threading import Lock
 
+from evidence import SEARCH, source_catalog
 from routing import (
     CHECK,
     DECIDE,
@@ -138,6 +139,7 @@ class Engine:
             stages = {
                 ROUTE: "route",
                 LOOKUP: "lookup",
+                SEARCH: "search",
                 DECIDE: "instruction",
                 MATCH_REPLIES: "match",
                 CHECK: "check",
@@ -150,6 +152,8 @@ class Engine:
                     history=len(data["history"]),
                     anchors=data["known_references"],
                 )
+            elif stage == "search":
+                context.update(task=data["task"], sources=[s["name"] for s in data["catalog"]])
             elif stage == "lookup":
                 context.update(task=data["task"], sources=[s["name"] for s in data["sources"]])
             elif stage == "match":
@@ -172,6 +176,8 @@ class Engine:
                         for g in response.get("groups", [])
                         if isinstance(g, dict)
                     ]
+                elif stage == "search":
+                    summary = {k: response.get(k, []) for k in ("terms", "sources")}
                 elif stage == "match":
                     summary["matches"] = response.get("matches", [])
                 else:
@@ -209,6 +215,7 @@ class Engine:
                 "history": list(context.values()),
                 "matters": [compact(item) for item in items.values()],
                 "known_references": anchors,
+                "catalog": source_catalog(self.manifest, batch[0]["chat"]),
             }
             try:
                 raw = self.traced(batch[0], messages=list(messages))(ROUTE, packet)["groups"]
@@ -530,7 +537,11 @@ class Engine:
                 "preview",
             ):
                 raise ValueError("事项已更新，请查看最新状态。")
-            packet = {"matter": compact(item), "owner_instruction": text}
+            packet = {
+                "matter": compact(item),
+                "owner_instruction": text,
+                "catalog": source_catalog(self.manifest, item["chat"]),
+            }
             decision = validate_decision(
                 self.traced(item, matter=number)(DECIDE, packet),
                 ("reply", "ask", "lookup", "ignore", "wait"),
